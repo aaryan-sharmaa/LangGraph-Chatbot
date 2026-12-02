@@ -7,20 +7,26 @@ load_dotenv()
 
 @tool
 def calculator(a: float, b: float, operation: str) -> str:
-    """Perform addition, subtraction, multiplication or division on two numbers."""
+    """Perform arithmetic on two numbers.
 
-    if operation == "add":
+    Supported operations:
+    add, subtract, multiply, divide.
+    """
+
+    operation = operation.lower().strip()
+
+    if operation in ["add", "addition", "plus", "+"]:
         result = a + b
-    elif operation == "subtract":
+    elif operation in ["subtract", "subtraction", "minus", "-"]:
         result = a - b
-    elif operation == "multiply":
+    elif operation in ["multiply", "multiplication", "times", "*"]:
         result = a * b
-    elif operation == "divide":
+    elif operation in ["divide", "division", "/"]:
         if b == 0:
             return "Cannot divide by zero."
         result = a / b
     else:
-        return "Invalid operation."
+        return f"Invalid operation: {operation}"
 
     return str(result)
 

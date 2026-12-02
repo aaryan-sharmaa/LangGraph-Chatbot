@@ -59,11 +59,40 @@ workflow = graph.compile(checkpointer=checkpointer)
 def stream_chatbot(prompt, thread_id):
     config = {"configurable": {"thread_id": thread_id}}
 
-    for chunk, metadata in workflow.stream(
+    for mode, data in workflow.stream(
         {"messages": [HumanMessage(content=prompt)]},
         config=config,
-        stream_mode="messages"
+        stream_mode=["messages", "updates"]
     ):
-        if metadata.get("langgraph_node") == "chat_node":
-            if isinstance(chunk.content, str) and chunk.content:
-                yield chunk.content
+        if mode == "messages":
+            chunk, metadata = data
+
+            if metadata.get("langgraph_node") == "chat_node":
+                if isinstance(chunk.content, str) and chunk.content:
+                    yield {"type": "token", "content": chunk.content}
+
+        elif mode == "updates":
+            if "chat_node" in data:
+                messages = data["chat_node"].get("messages", [])
+
+                for message in messages:
+                    for tool_call in getattr(message, "tool_calls", []):
+                        yield {
+                            "type": "tool_start",
+                            "name": tool_call["name"],
+                            "args": tool_call["args"],
+                            "id": tool_call["id"]
+                        }
+
+            if "tools" in data:
+                messages = data["tools"].get("messages", [])
+
+                for message in messages:
+                    yield {
+                        "type": "tool_end",
+                        "name": message.name,
+                        "content": str(message.content),
+                        "id": message.tool_call_id,
+                        "status": getattr(message, "status", "success")
+                    }
+

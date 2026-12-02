@@ -3,7 +3,7 @@ import sqlite3
 import streamlit as st
 from uuid import uuid4
 
-from langchain_core.messages import HumanMessage, AIMessage
+from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
 from chatbot import workflow, stream_chatbot, DB_PATH
 
 
@@ -55,6 +55,13 @@ def update_title(thread_id, title):
             (title, thread_id)
         )
 
+def show_tool_details(container, name, args, result):
+    with container:
+        st.write(f"**Tool:** {name}")
+        st.write("**Arguments:**")
+        st.json(args)
+        st.write("**Result:**")
+        st.code(str(result), language=None)
 
 # Initialize database and session
 setup_database()
@@ -80,7 +87,13 @@ with st.sidebar:
     st.subheader("Recent Chats")
 
     for thread_id, title in get_conversations():
-        if st.button(title, key=thread_id, use_container_width=True):
+        if st.button(
+            title,
+            key=thread_id,
+            help=title,
+            use_container_width=True,
+            wrap=True
+        ):
             st.session_state.current_thread = thread_id
             st.rerun()
 
@@ -93,15 +106,89 @@ state = workflow.get_state(config)
 messages = state.values.get("messages", [])
 
 
-# Display chat history
-for message in messages:
-    if isinstance(message, HumanMessage):
-        with st.chat_message("user"):
-            st.write(message.content)
 
-    elif isinstance(message, AIMessage):
-        with st.chat_message("assistant"):
-            st.write(message.content)
+# Display chat history
+tool_results = {
+    msg.tool_call_id: msg
+    for msg in messages
+    if isinstance(msg, ToolMessage)
+}
+
+for i, message in enumerate(messages):
+    if not isinstance(message, HumanMessage):
+        continue
+
+    with st.chat_message("user"):
+        st.write(message.content)
+
+    # Collect everything until the next user message
+    turn_messages = []
+
+    for next_message in messages[i + 1:]:
+        if isinstance(next_message, HumanMessage):
+            break
+        turn_messages.append(next_message)
+
+    if not turn_messages:
+        continue
+
+    tool_calls = [
+        call
+        for msg in turn_messages
+        if isinstance(msg, AIMessage)
+        for call in msg.tool_calls
+    ]
+
+    answers = [
+        msg.content
+        for msg in turn_messages
+        if isinstance(msg, AIMessage) and msg.content
+    ]
+
+    if not tool_calls and not answers:
+        continue
+
+    with st.chat_message("assistant"):
+
+        if tool_calls:
+            failed_count = sum(
+                getattr(tool_results[call["id"]], "status", "success") == "error"
+                for call in tool_calls
+                if call["id"] in tool_results
+            )
+
+            completed_count = sum(
+                call["id"] in tool_results
+                for call in tool_calls
+            )
+
+            label = f"{completed_count} tools executed"
+
+            if failed_count:
+                label += f" ({failed_count} failed)"
+
+            with st.status(
+                label,
+                state="error" if failed_count else "complete",
+                expanded=False
+            ) as status:
+
+                for call in tool_calls:
+                    result = tool_results.get(call["id"])
+
+                    if result:
+                        show_tool_details(
+                            status,
+                            call["name"],
+                            call["args"],
+                            result.content
+                        )
+                    else:
+                        st.warning(f"No result for {call['name']}")
+
+        for answer in answers:
+            st.write(answer)
+
 
 
 # Handle user input
@@ -110,14 +197,82 @@ if prompt := st.chat_input("Type your message..."):
     conversations = dict(get_conversations())
 
     if conversations.get(thread_id) == "New Chat":
-        update_title(thread_id, prompt[:30])
+        update_title(thread_id, prompt[:80])
 
     with st.chat_message("user"):
         st.write(prompt)
 
     with st.chat_message("assistant"):
-        response = st.write_stream(
-            stream_chatbot(prompt, thread_id)
-        )
+        active_tools = {}
+        tool_status = None
+        completed = 0
+        failed = 0
+        response_text = ""
+        response_placeholder = None
 
-    st.rerun()
+        try:
+            for event in stream_chatbot(prompt, thread_id):
+
+                if event["type"] == "token":
+                    if response_placeholder is None:
+                        response_placeholder = st.empty()
+
+                    response_text += event["content"]
+                    response_placeholder.markdown(response_text + "▌")
+
+                elif event["type"] == "tool_start":
+                    if tool_status is None:
+                        tool_status = st.status(
+                            "Running tools...",
+                            state="running",
+                            expanded=False
+                        )
+
+                    active_tools[event["id"]] = {
+                        "name": event["name"],
+                        "args": event["args"]
+                    }
+
+                    tool_status.update(
+                        label=f"Running {len(active_tools)} tool(s)..."
+                    )
+
+                    response_placeholder = None
+                    response_text = ""
+
+                elif event["type"] == "tool_end":
+                    tool = active_tools.pop(event["id"], None)
+
+                    if tool and tool_status:
+                        show_tool_details(
+                            tool_status,
+                            tool["name"],
+                            tool["args"],
+                            event["content"]
+                        )
+
+                        if event["status"] == "error":
+                            failed += 1
+                        else:
+                            completed += 1
+
+                        if not active_tools:
+                            tool_status.update(
+                                label=f"{completed} completed, {failed} failed",
+                                state="error" if failed else "complete",
+                                expanded=False
+                            )
+
+            if response_placeholder is not None:
+                response_placeholder.markdown(response_text)
+
+            st.rerun()
+
+        except Exception:
+            if tool_status is not None:
+                tool_status.update(
+                    label="Tool execution interrupted",
+                    state="error"
+                )
+
+            st.error("Something went wrong. Please try again.")
