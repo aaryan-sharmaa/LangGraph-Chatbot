@@ -1,4 +1,3 @@
-
 import sqlite3
 from pathlib import Path
 from typing import Annotated, TypedDict
@@ -9,7 +8,8 @@ from langchain_groq import ChatGroq
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
-
+from langgraph.prebuilt import ToolNode, tools_condition
+from tools import tools
 
 load_dotenv()
 
@@ -22,20 +22,31 @@ llm = ChatGroq(
     reasoning_effort="low"
 )
 
+llm_with_tools = llm.bind_tools(tools)
+
 
 class ChatState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
 
 
 def chat_node(state: ChatState):
-    response = llm.invoke(state["messages"])
+    response = llm_with_tools.invoke(state["messages"])
     return {"messages": [response]}
 
 
 graph = StateGraph(ChatState)
+
 graph.add_node("chat_node", chat_node)
+graph.add_node("tools", ToolNode(tools))
+
 graph.add_edge(START, "chat_node")
-graph.add_edge("chat_node", END)
+
+graph.add_conditional_edges(
+    "chat_node",
+    tools_condition
+)
+
+graph.add_edge("tools", "chat_node")
 
 # SQLite checkpointing
 connection = sqlite3.connect(DB_PATH, check_same_thread=False)
