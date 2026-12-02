@@ -1,6 +1,7 @@
-
+import json
 import sqlite3
 import streamlit as st
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
@@ -62,6 +63,58 @@ def show_tool_details(container, name, args, result):
         st.json(args)
         st.write("**Result:**")
         st.code(str(result), language=None)
+
+
+def get_sources(messages):
+    sources = []
+    seen_urls = set()
+
+    for message in messages:
+        if not isinstance(message, ToolMessage):
+            continue
+
+        if "tavily" not in (message.name or "").lower():
+            continue
+
+        data = message.artifact
+
+        if not isinstance(data, (dict, list)):
+            try:
+                data = json.loads(message.content)
+            except (TypeError, ValueError):
+                continue
+
+        if isinstance(data, dict):
+            results = data.get("results", [])
+        elif isinstance(data, list):
+            results = data
+        else:
+            continue
+
+        for result in results:
+            if not isinstance(result, dict):
+                continue
+
+            url = result.get("url")
+            title = result.get("title") or url
+
+            if not isinstance(url, str):
+                continue
+
+            parsed = urlparse(url)
+
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                continue
+
+            if url not in seen_urls:
+                sources.append({
+                    "title": str(title),
+                    "url": url
+                })
+                seen_urls.add(url)
+
+    return sources
+
 
 # Initialize database and session
 setup_database()
@@ -186,9 +239,21 @@ for i, message in enumerate(messages):
                     else:
                         st.warning(f"No result for {call['name']}")
 
+        
         for answer in answers:
             st.write(answer)
 
+        sources = get_sources(turn_messages)
+
+        if sources:
+            st.markdown("**Sources:**")
+
+            for source_index, source in enumerate(sources, start=1):
+                st.link_button(
+                    f"{source_index}. {source['title']}",
+                    source["url"],
+                    key=f"source_{thread_id}_{i}_{source_index}"
+                )
 
 
 # Handle user input
